@@ -1,0 +1,262 @@
+# kyla-turbo
+name: Build APK
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.2'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/kyla/turbo
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.2.2' }
+          android {
+              namespace 'com.kyla.turbo'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.kyla.turbo'
+                  minSdk 26
+                  targetSdk 30
+                  versionCode 1
+                  versionName '1.0'
+              }
+              lint { checkReleaseBuilds false; abortOnError false }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY"/>
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN"/>
+                      <category android:name="android.intent.category.LAUNCHER"/>
+                  </intent>
+              </queries>
+              <application android:label="Kyla Turbo" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".FloatService"/>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/kyla/turbo/MainActivity.java <<'EOF'
+          package com.kyla.turbo;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.widget.*;
+          import java.util.List;
+
+          public class MainActivity extends Activity {
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setPadding(32, 64, 32, 32);
+
+                  add(box, "Start floating button", () -> startBubble());
+                  add(box, "Storage settings", () ->
+                      startActivity(new Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)));
+
+                  TextView title = new TextView(this);
+                  title.setText("Tap an app to launch it with the floating button");
+                  box.addView(title);
+
+                  PackageManager pm = getPackageManager();
+                  Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                  List<ResolveInfo> apps = pm.queryIntentActivities(main, 0);
+                  apps.sort((x, y) -> {
+                      boolean rx = x.activityInfo.packageName.equals("com.roblox.client");
+                      boolean ry = y.activityInfo.packageName.equals("com.roblox.client");
+                      if (rx != ry) return rx ? -1 : 1;
+                      return x.loadLabel(pm).toString().compareToIgnoreCase(y.loadLabel(pm).toString());
+                  });
+                  for (ResolveInfo r : apps) {
+                      String pkg = r.activityInfo.packageName;
+                      if (pkg.equals(getPackageName())) continue;
+                      add(box, r.loadLabel(pm).toString(), () -> {
+                          Intent launch = pm.getLaunchIntentForPackage(pkg);
+                          if (launch != null && startBubble()) startActivity(launch);
+                      });
+                  }
+
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.addView(box);
+                  setContentView(scroll);
+              }
+
+              private void add(LinearLayout box, String text, Runnable action) {
+                  Button btn = new Button(this);
+                  btn.setText(text);
+                  btn.setOnClickListener(v -> action.run());
+                  box.addView(btn);
+              }
+
+              private boolean startBubble() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                          Uri.parse("package:" + getPackageName())));
+                      return false;
+                  }
+                  startForegroundService(new Intent(this, FloatService.class));
+                  return true;
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/kyla/turbo/FloatService.java <<'EOF'
+          package com.kyla.turbo;
+
+          import android.app.*;
+          import android.content.*;
+          import android.graphics.Color;
+          import android.graphics.PixelFormat;
+          import android.os.*;
+          import android.provider.Settings;
+          import android.view.*;
+          import android.widget.*;
+
+          public class FloatService extends Service {
+              private WindowManager wm;
+              private LinearLayout root;
+
+              @Override
+              public IBinder onBind(Intent i) { return null; }
+
+              @Override
+              public void onCreate() {
+                  super.onCreate();
+                  NotificationManager nm = getSystemService(NotificationManager.class);
+                  nm.createNotificationChannel(new NotificationChannel("turbo", "Turbo",
+                      NotificationManager.IMPORTANCE_LOW));
+                  startForeground(1, new Notification.Builder(this, "turbo")
+                      .setContentTitle("Kyla Turbo is on")
+                      .setSmallIcon(android.R.drawable.ic_media_play).build());
+
+                  wm = getSystemService(WindowManager.class);
+                  root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(Color.argb(180, 0, 0, 0));
+
+                  TextView bubble = new TextView(this);
+                  bubble.setText(" ⚡ ");
+                  bubble.setTextSize(24);
+
+                  LinearLayout panel = new LinearLayout(this);
+                  panel.setOrientation(LinearLayout.VERTICAL);
+                  panel.setVisibility(View.GONE);
+                  TextView info = new TextView(this);
+                  info.setTextColor(Color.WHITE);
+                  info.setPadding(16, 16, 16, 16);
+                  panel.addView(info);
+
+                  Button dnd = new Button(this);
+                  dnd.setText("Do Not Disturb on/off");
+                  dnd.setOnClickListener(v -> {
+                      if (!nm.isNotificationPolicyAccessGranted()) {
+                          startActivity(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                          return;
+                      }
+                      boolean off = nm.getCurrentInterruptionFilter()
+                          == NotificationManager.INTERRUPTION_FILTER_ALL;
+                      nm.setInterruptionFilter(off
+                          ? NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                          : NotificationManager.INTERRUPTION_FILTER_ALL);
+                  });
+                  panel.addView(dnd);
+
+                  Button close = new Button(this);
+                  close.setText("Close");
+                  close.setOnClickListener(v -> stopSelf());
+                  panel.addView(close);
+
+                  root.addView(bubble);
+                  root.addView(panel);
+
+                  WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                      PixelFormat.TRANSLUCENT);
+                  lp.gravity = Gravity.TOP | Gravity.START;
+                  lp.y = 200;
+
+                  float[] start = new float[4];
+                  bubble.setOnTouchListener((v, e) -> {
+                      float dx = e.getRawX() - start[0];
+                      float dy = e.getRawY() - start[1];
+                      if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                          start[0] = e.getRawX();
+                          start[1] = e.getRawY();
+                          start[2] = lp.x;
+                          start[3] = lp.y;
+                      } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                          lp.x = (int) (start[2] + dx);
+                          lp.y = (int) (start[3] + dy);
+                          wm.updateViewLayout(root, lp);
+                      } else if (e.getAction() == MotionEvent.ACTION_UP
+                              && Math.abs(dx) < 15 && Math.abs(dy) < 15) {
+                          boolean show = panel.getVisibility() == View.GONE;
+                          if (show) info.setText(stats());
+                          panel.setVisibility(show ? View.VISIBLE : View.GONE);
+                      }
+                      return true;
+                  });
+
+                  wm.addView(root, lp);
+              }
+
+              private String stats() {
+                  Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                  int level = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, 0);
+                  float temp = bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f;
+                  ActivityManager.MemoryInfo m = new ActivityManager.MemoryInfo();
+                  getSystemService(ActivityManager.class).getMemoryInfo(m);
+                  return "Battery: " + level + "%\nTemp: " + temp + "°C\nFree RAM: "
+                      + (m.availMem / 1048576) + " MB";
+              }
+
+              @Override
+              public void onDestroy() {
+                  if (root != null) wm.removeView(root);
+                  super.onDestroy();
+              }
+          }
+          EOF
+      - name: Build
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KylaTurbo
+          path: app/build/outputs/apk/debug/app-debug.apk
